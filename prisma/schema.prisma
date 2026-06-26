@@ -1,0 +1,175 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────
+
+enum CustomerStatus {
+  pending_setup
+  provisioning
+  active
+  error
+  paused
+}
+
+enum Platform {
+  booking
+  airbnb
+  vrbo
+  expedia
+  direct
+}
+
+enum CheckTrigger {
+  scheduled
+  manual
+  onboarding
+}
+
+enum CheckStatus {
+  running
+  completed
+  failed
+}
+
+enum ResultType {
+  match
+  gap
+  mapping
+}
+
+enum NotificationChannel {
+  email
+}
+
+// ─── Tabellen ────────────────────────────────────────────────
+
+model Customer {
+  id               String         @id @default(cuid())
+  email            String         @unique
+  passwordHash     String         @default("") // bcrypt
+  smoobuApiKeyEnc  String         // AES-256 verschlüsselt - NIEMALS Klartext
+  smoobuCustomerId Int?           // wird nach erstem API-Call gesetzt
+  orgoVmId         String?        // Orgo.ai VM-ID nach Provisioning
+  status           CustomerStatus @default(pending_setup)
+  checkTimeUtc     String         @default("06:00") // Uhrzeit tägl. Check (UTC)
+  alertEmail       String?        // separate Alert-E-Mail; wenn null -> Registrierungs-E-Mail
+  notifyOnGap      Boolean        @default(true)
+  notifyOnMapping  Boolean        @default(false)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  properties          Property[]
+  checkRuns           CheckRun[]
+  notifications       Notification[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@index([status])
+}
+
+model PasswordResetToken {
+  id         String    @id @default(cuid())
+  customerId String
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@index([expiresAt])
+}
+
+model Property {
+  id                String   @id @default(cuid())
+  customerId        String
+  smoobuApartmentId Int      // ID aus Smoobu /api/apartments
+  name              String   // Name aus Smoobu
+  location          String?  // Stadt/Land aus Smoobu-Adresse
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now())
+
+  customer         Customer          @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  platformListings PlatformListing[]
+  checkResults     CheckResult[]
+
+  @@unique([customerId, smoobuApartmentId])
+  @@index([customerId])
+}
+
+model PlatformListing {
+  id         String   @id @default(cuid())
+  propertyId String
+  platform   Platform
+  listingUrl String   // vollständige URL (normalisiert)
+  listingId  String?  // extrahierte ID aus der URL
+  validated  Boolean  @default(false)
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  property     Property      @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  checkResults CheckResult[]
+
+  @@unique([propertyId, platform])
+  @@index([propertyId])
+}
+
+model CheckRun {
+  id           String       @id @default(cuid())
+  customerId   String
+  triggeredBy  CheckTrigger
+  status       CheckStatus  @default(running)
+  startedAt    DateTime     @default(now())
+  finishedAt   DateTime?
+  errorMessage String?
+  orgoVmId     String?      // Orgo.ai VM ID - gesetzt wenn VM gestartet wurde
+
+  customer      Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  results       CheckResult[]
+  notifications Notification[]
+
+  @@index([customerId, startedAt])
+  @@index([status, orgoVmId])
+}
+
+model CheckResult {
+  id                String     @id @default(cuid())
+  runId             String
+  propertyId        String
+  platformListingId String
+  checkDate         DateTime   // geprüftes Datum (Mitternacht UTC)
+  smoobuStatus      String     // "available" | "not_available"
+  platformStatus    String     // Rohstatus vom Portal
+  result            ResultType
+  notes             String?
+  createdAt         DateTime   @default(now())
+
+  run             CheckRun        @relation(fields: [runId], references: [id], onDelete: Cascade)
+  property        Property        @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  platformListing PlatformListing @relation(fields: [platformListingId], references: [id], onDelete: Cascade)
+
+  @@index([runId])
+  @@index([propertyId, checkDate])
+}
+
+model Notification {
+  id           String              @id @default(cuid())
+  customerId   String
+  runId        String
+  channel      NotificationChannel @default(email)
+  subject      String
+  sentAt       DateTime            @default(now())
+  gapCount     Int                 @default(0)
+  mappingCount Int                 @default(0)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  run      CheckRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
